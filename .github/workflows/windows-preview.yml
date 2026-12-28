@@ -1,0 +1,58 @@
+name: Windows portable preview
+on:
+  push:
+    branches: [test/windows-preview]
+    paths: [.github/workflows/windows-preview.yml]
+permissions:
+  contents: read
+jobs:
+  preview:
+    if: github.repository == 'Nisrock/frame-rust'
+    runs-on: windows-latest
+    timeout-minutes: 55
+    env:
+      RUSTFLAGS: '-C target-feature=+crt-static'
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+      CARGO_PROFILE_RELEASE_PANIC: unwind
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 218f91f61c7912e0a7d155fbdacc617a58be480a
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Combine the two reviewed revisions only in this runner
+        shell: bash
+        run: |
+          git -c user.name=Preview -c user.email=preview@example.invalid merge --no-commit --no-ff 443f7d44eaf6da822eb22616748c99f4c16463b7
+          git diff --cached --stat
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows-portable-preview
+      - name: Build Windows manager and wallpaper worker
+        run: cargo build --release --locked -p frame-ui -p frame-tools
+      - name: Run display and updater tests
+        run: |
+          cargo test --release --locked -p frame-ui --lib -- displays::tests updater::
+          if ($LASTEXITCODE) { throw 'Windows tests failed' }
+      - name: Package a test copy with the pinned LGPL runtime
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $asset = 'mpv-dev-lgpl-x86_64-20261219-git-af46702b05.7z'
+          Invoke-WebRequest -Uri ('https://github.com/zhongfly/mpv-winbuild/releases/download/2026-12-19-af46702b05/' + $asset) -OutFile $asset
+          if ((Get-FileHash $asset).Hash -ne 'af91fbd64da407caa519c5df7ac045e7306bba08fe71e839b154d835d08012c3') { throw 'Runtime archive mismatch' }
+          New-Item -Type Directory preview/bin | Out-Null
+          7z e $asset libmpv-2.dll -opreview/bin -y
+          if ((Get-FileHash preview/bin/libmpv-2.dll).Hash -ne 'cf0c240d16cb0c0761c700e9f1ba0a93f0722b77e2241b6521c1cd625665d069') { throw 'Runtime mismatch' }
+          Copy-Item target/release/frame-ui.exe preview/frame-rust.exe
+          Copy-Item target/release/frame-tools.exe preview/bin/frame-tools.exe
+          Copy-Item LICENSE,THIRD_PARTY_NOTICES.txt preview/
+          Get-ChildItem preview -File -Recurse | Get-FileHash | Format-List
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frame-rust-windows-preview
+          path: preview/
+          retention-days: 7
+          if-no-files-found: error
